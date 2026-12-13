@@ -1,0 +1,1 @@
+Made DAG-CBOR decoding strict by default: non-canonical input, tags other than 42, indefinite lengths and trailing bytes are now rejected. ``DagCborCodec(strict=False)`` keeps the relaxations the spec allows. The encoder now rejects values outside the IPLD Data Model, integers beyond 64 bits and ``-0.0``.
