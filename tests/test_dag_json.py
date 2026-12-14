@@ -241,6 +241,58 @@ class DagJsonFloatTestCase:
             encode({"x": [val]})
 
 
+class DagJsonFloatTextTestCase:
+    """Float text follows the ES6 number-to-string rule, as js and go do.
+
+    Exponent form is used below 1e-6 and from 1e21, without zero padding
+    (ipld/codec-fixtures ``float-*``). A float with no fractional part keeps
+    a decimal point (spec "Numbers").
+    """
+
+    @pytest.mark.parametrize(
+        "val, expected",
+        [
+            (8.940696716308594e-8, b"8.940696716308594e-8"),
+            (-8.940696716308594e-8, b"-8.940696716308594e-8"),
+            (1e-323, b"1e-323"),
+            (5e-324, b"5e-324"),
+            (1e-7, b"1e-7"),
+            (1.5e-7, b"1.5e-7"),
+            (1e-6, b"0.000001"),
+            (1.234e-6, b"0.000001234"),
+            (1e-5, b"0.00001"),
+            (0.1, b"0.1"),
+            (0.5, b"0.5"),
+            (1.1111111111111112, b"1.1111111111111112"),
+            (82497.63712086187, b"82497.63712086187"),
+            (1.0, b"1.0"),
+            (100.0, b"100.0"),
+            (0.0, b"0.0"),
+            (1e16, b"10000000000000000.0"),
+            (123456789012345680000.0, b"123456789012345680000.0"),
+            (1e21, b"1e+21"),
+            (1.5e300, b"1.5e+300"),
+            (1.7976931348623157e308, b"1.7976931348623157e+308"),
+        ],
+    )
+    def test_float_text(self, val, expected):
+        assert encode(val) == expected
+        assert decode(expected) == val
+        assert isinstance(decode(expected), float)
+
+    def test_nested_values_unchanged(self):
+        value = {"b": [1, 1.5, True, None, "x"], "a": {"c": b"\x01"}}
+        assert encode(value) == b'{"a":{"c":{"/":{"bytes":"AQ"}}},"b":[1,1.5,true,null,"x"]}'
+
+    def test_stream_matches_bytes(self):
+        import io
+
+        value = {"f": [1e-7, 2.0], "s": "é"}
+        buf = io.BytesIO()
+        assert codec.encode_to_stream(value, buf) == len(encode(value))
+        assert buf.getvalue() == encode(value)
+
+
 class DagJsonCidStringTestCase:
     """CID strings: CIDv1 in multibase base32, CIDv0 in base58btc (DAG-JSON spec "Links")."""
 

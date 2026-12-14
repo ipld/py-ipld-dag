@@ -27,6 +27,8 @@ from __future__ import annotations
 import base64
 import io
 import json
+import math
+from collections.abc import Iterator
 from typing import Any, BinaryIO
 
 from cid import make_cid
@@ -63,33 +65,9 @@ class DagJsonCodec(BlockCodec):
         - No whitespace.
         - Non-ASCII text as raw UTF-8.
         """
-        prepared = _prepare_for_json(node)
-        start = stream.tell() if stream.seekable() else None
-        text = io.TextIOWrapper(stream, encoding="utf-8", write_through=True, newline="")
-        try:
-            json.dump(
-                prepared,
-                text,
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-                allow_nan=False,
-            )
-            text.flush()
-        finally:
-            text.detach()
-        if start is not None:
-            return stream.tell() - start
-        # Non-seekable: byte length of the same dump (still uses json.dump above).
-        return len(
-            json.dumps(
-                prepared,
-                sort_keys=True,
-                separators=(",", ":"),
-                ensure_ascii=False,
-                allow_nan=False,
-            ).encode("utf-8")
-        )
+        data = "".join(_iter_json(node)).encode("utf-8")
+        stream.write(data)
+        return len(data)
 
     def decode_from_stream(self, stream: BinaryIO) -> IPLDNode:
         """Decode DAG-JSON from a binary stream via ``json.load``.
@@ -123,25 +101,78 @@ def _base64_encode_no_pad(data: bytes) -> str:
     return base64.b64encode(data).rstrip(b"=").decode("ascii")
 
 
-def _prepare_for_json(node: Any) -> Any:
-    """Recursively convert IPLD values for JSON serialization."""
+def _iter_json(node: Any) -> Iterator[str]:
+    """Yield the DAG-JSON text of *node* in pieces.
+
+    Written by hand because ``json.dump`` cannot be told how to format
+    floats, and Python's float text differs from js-dag-json and go-ipld-prime.
+    """
     if is_cid(node):
-        return {_LINK_KEY: _cid_to_string(node)}
-
-    if isinstance(node, (bytes, bytearray)):
-        return {_LINK_KEY: {"bytes": _base64_encode_no_pad(bytes(node))}}
-
-    if isinstance(node, dict):
+        yield f'{{"{_LINK_KEY}":{json.dumps(_cid_to_string(node))}}}'
+    elif isinstance(node, (bytes, bytearray)):
+        yield f'{{"{_LINK_KEY}":{{"bytes":"{_base64_encode_no_pad(bytes(node))}"}}}}'
+    elif node is None:
+        yield "null"
+    elif isinstance(node, bool):
+        yield "true" if node else "false"
+    elif isinstance(node, int):
+        yield str(node)
+    elif isinstance(node, float):
+        yield _format_float(node)
+    elif isinstance(node, str):
+        yield json.dumps(node, ensure_ascii=False)
+    elif isinstance(node, (list, tuple)):
+        yield "["
+        for i, item in enumerate(node):
+            if i:
+                yield ","
+            yield from _iter_json(item)
+        yield "]"
+    elif isinstance(node, dict):
         validate_string_map_keys(node, context="DAG-JSON map")
-        result = {}
-        for k, v in node.items():
-            result[k] = _prepare_for_json(v)
-        return result
+        yield "{"
+        # Code point order is the same as UTF-8 byte order.
+        for i, key in enumerate(sorted(node)):
+            if i:
+                yield ","
+            yield json.dumps(key, ensure_ascii=False) + ":"
+            yield from _iter_json(node[key])
+        yield "}"
+    else:
+        raise TypeError(f"{type(node).__name__} is not an IPLD Data Model kind")
 
-    if isinstance(node, list):
-        return [_prepare_for_json(item) for item in node]
 
-    return node
+def _format_float(value: float) -> str:
+    """Format a float by the ES6 number-to-string rule.
+
+    js-dag-json and go-ipld-prime both use it. ``repr`` already gives the
+    shortest digits that round-trip; only the layout differs. Exponent form
+    is used below 1e-6 and from 1e21, with no zero padding. Unlike ES6, a
+    float without a fractional part keeps ``.0`` (spec "Numbers"), so that
+    it is still a float after a round trip.
+    """
+    if not math.isfinite(value):
+        raise ValueError(f"DAG-JSON does not support {value!r} floats")
+    text = repr(value)
+    sign, text = ("-", text[1:]) if text[0] == "-" else ("", text)
+    mantissa, _, exponent = text.partition("e")
+    whole, _, fraction = mantissa.partition(".")
+    digits = (whole + fraction).lstrip("0")
+    # Position of the decimal point, counted from the first significant digit.
+    point = len(whole) + int(exponent or 0) - (len(whole + fraction) - len(digits))
+    digits = digits.rstrip("0")
+    if not digits:
+        return sign + "0.0"
+
+    if len(digits) <= point <= 21:
+        return f"{sign}{digits}{'0' * (point - len(digits))}.0"
+    if 0 < point <= 21:
+        return f"{sign}{digits[:point]}.{digits[point:]}"
+    if -6 < point <= 0:
+        return f"{sign}0.{'0' * -point}{digits}"
+    exp = point - 1
+    tail = "." + digits[1:] if len(digits) > 1 else ""
+    return f"{sign}{digits[0]}{tail}e{'+' if exp >= 0 else '-'}{abs(exp)}"
 
 
 def _cid_to_string(cid: CID) -> str:
