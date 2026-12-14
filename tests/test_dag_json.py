@@ -293,6 +293,25 @@ class DagJsonFloatTextTestCase:
         assert buf.getvalue() == encode(value)
 
 
+class DagJsonStrictDecodeTestCase:
+    """Decode rejects what is not DAG-JSON."""
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            b'{"foo":1,"foo":2,"bar":3}',  # duplicate map keys (ipld/codec-fixtures)
+            b'{"a":{"b":1,"b":1}}',
+            b"NaN",
+            b"Infinity",
+            b"-Infinity",
+            b"[1e400]",  # overflows to infinity
+        ],
+    )
+    def test_rejects(self, data):
+        with pytest.raises(ValueError):
+            decode(data)
+
+
 class DagJsonCidStringTestCase:
     """CID strings: CIDv1 in multibase base32, CIDv0 in base58btc (DAG-JSON spec "Links")."""
 

@@ -77,7 +77,12 @@ class DagJsonCodec(BlockCodec):
         """
         text = io.TextIOWrapper(stream, encoding="utf-8", newline="")
         try:
-            raw = json.load(text)
+            raw = json.load(
+                text,
+                object_pairs_hook=_unique_keys,
+                parse_constant=_reject_constant,
+                parse_float=_parse_float,
+            )
         finally:
             text.detach()
         return _restore_from_json(raw)
@@ -173,6 +178,27 @@ def _format_float(value: float) -> str:
     exp = point - 1
     tail = "." + digits[1:] if len(digits) > 1 else ""
     return f"{sign}{digits[0]}{tail}e{'+' if exp >= 0 else '-'}{abs(exp)}"
+
+
+def _unique_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Build a map from parsed JSON pairs; a repeated key is an error."""
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"Invalid DAG-JSON: repeated map key {key!r}")
+        result[key] = value
+    return result
+
+
+def _reject_constant(token: str) -> Any:
+    raise ValueError(f"Invalid DAG-JSON: {token} is not a JSON value")
+
+
+def _parse_float(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError(f"Invalid DAG-JSON: {text} is out of range for a float")
+    return value
 
 
 def _cid_to_string(cid: CID) -> str:
