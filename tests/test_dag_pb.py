@@ -48,7 +48,7 @@ class DagPbBasicTestCase:
         assert decoded["Data"] == b""
 
     def test_no_data(self):
-        val = {"Data": None, "Links": []}
+        val = {"Links": []}
         decoded = decode(encode(val))
         assert decoded == {"Links": []}
 
@@ -82,10 +82,7 @@ class DagPbLinksTestCase:
         assert link["Tsize"] == 100
 
     def test_link_hash_only(self, sample_cid):
-        val = {
-            "Data": None,
-            "Links": [{"Hash": sample_cid}],
-        }
+        val = {"Links": [{"Hash": sample_cid}]}
         decoded = decode(encode(val))
         link = decoded["Links"][0]
         assert is_cid(link["Hash"])
@@ -312,3 +309,113 @@ class DagPbDataModelFormTestCase:
 
     def test_decoded_value_re_encodes(self):
         assert encode(decode(b"")) == b""
+
+
+_HASH = make_cid("QmNPWHBrVQiiV8FpyNuEPhB9E2rbvdy9Yx79EY1EJuyf9o")
+_LINK_HEX = "12240a221220cf92fdefcdc34cac009c8b05eb662be0618db9de55ecd42785e9ec6712f8df65"
+
+
+class DagPbStrictDecodeTestCase:
+    """Bad blocks are rejected on decode (spec "Constraints"; cases from ipld/codec-fixtures)."""
+
+    @pytest.mark.parametrize(
+        "data",
+        [
+            "1200",  # link with no Hash
+            "12000a050001020304",  # Data, and a link with no Hash
+            "12020a00",  # link with an empty Hash
+            "12021200",  # link with only an empty Name
+            "120b1209736f6d65206e616d65",  # link with only a Name
+            "12021800",  # link with only Tsize 0
+            "120318f207",  # link with only a Tsize
+            _LINK_HEX + "0a0408021806" + _LINK_HEX,  # Links, Data, then Links again
+            "0a0100" + "0a0100",  # Data twice
+            "1a0100",  # unknown field number
+            "0801",  # Data as a varint
+            "0a05" + "0001",  # Data shorter than its declared length
+            "1206" + "1200" + "0a0200" + "00",  # link with Name before Hash
+        ],
+    )
+    def test_rejects_bad_block(self, data):
+        with pytest.raises(ValueError):
+            decode(bytes.fromhex(data))
+
+    def test_accepts_data_before_links(self):
+        # Not the canonical field order, but still a valid block.
+        decoded = decode(bytes.fromhex("0a0408021806" + _LINK_HEX))
+        assert decoded["Data"] == bytes.fromhex("08021806")
+        assert len(decoded["Links"]) == 1
+
+    def test_accepts_empty_block(self):
+        assert decode(b"") == {"Links": []}
+
+
+class DagPbStrictEncodeTestCase:
+    """Only the DAG-PB logical form can be encoded (cases from ipld/codec-fixtures)."""
+
+    @pytest.mark.parametrize(
+        "value",
+        [
+            True,
+            None,
+            0,
+            1.1,
+            "blip",
+            [],
+            b"\x01\x02\x03",
+            _HASH,
+            {},  # Links is required
+            {"Data": b"\x01\x02\x03"},
+            {"Links": None},
+            {"Links": True},
+            {"Links": {}},
+            {"Links": "blip"},
+            {"Data": None, "Links": []},
+            {"Data": True, "Links": []},
+            {"Data": 0, "Links": []},
+            {"Data": [], "Links": []},
+            {"Data": b"\x01", "Links": [], "extraneous": True},
+            {"Links": [None]},
+            {"Links": [0]},
+            {"Links": ["blip"]},
+            {"Links": [b"\x01"]},
+            {"Links": [_HASH]},
+            {"Links": [{}]},  # Hash is required
+            {"Links": [{"Name": "blip"}]},
+            {"Links": [{"Tsize": 101}]},
+            {"Links": [{"Hash": None}]},
+            {"Links": [{"Hash": "blip"}]},
+            {"Links": [{"Hash": b"\xf0\x01\x02"}]},
+            {"Links": [{"Hash": _HASH, "extraneous": True}]},
+            {"Links": [{"Hash": _HASH, "Name": None}]},
+            {"Links": [{"Hash": _HASH, "Name": 0}]},
+            {"Links": [{"Hash": _HASH, "Name": b"\x01"}]},
+            {"Links": [{"Hash": _HASH, "Tsize": None}]},
+            {"Links": [{"Hash": _HASH, "Tsize": True}]},
+            {"Links": [{"Hash": _HASH, "Tsize": -101}]},
+            {"Links": [{"Hash": _HASH, "Tsize": 1.1}]},
+            {"Links": [{"Hash": _HASH, "Tsize": "blip"}]},
+        ],
+    )
+    def test_rejects_invalid_form(self, value):
+        with pytest.raises((TypeError, ValueError)):
+            encode(value)
+
+    @pytest.mark.parametrize(
+        "node",
+        [
+            PBNode(links=[PBLink()]),
+            PBNode(links=[PBLink(name="blip", tsize=1)]),
+            PBNode(links=[PBLink(hash=_HASH, tsize=True)]),
+            PBNode(links=[PBLink(hash=_HASH, tsize=-1)]),
+        ],
+    )
+    def test_rejects_invalid_pbnode(self, node):
+        with pytest.raises((TypeError, ValueError)):
+            encode(node)
+
+    def test_valid_forms_still_encode(self):
+        assert encode({"Links": []}) == b""
+        assert encode(PBNode()) == b""
+        full = {"Data": b"\x01", "Links": [{"Hash": _HASH, "Name": "a", "Tsize": 0}]}
+        assert decode(encode(full)) == full

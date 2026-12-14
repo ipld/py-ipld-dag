@@ -170,37 +170,50 @@ def _encode_pb_link(link: PBLink) -> bytes:
     return b"".join(parts)
 
 
+def _read_field(data: bytes, offset: int, what: str) -> tuple[int, int, int | bytes, int]:
+    """Read one protobuf field. Returns ``(field_number, wire_type, value, new_offset)``."""
+    tag_value, offset = _decode_varint(data, offset)
+    field_number, wire_type = tag_value >> 3, tag_value & 0x07
+    if wire_type == _WIRE_VARINT:
+        value, offset = _decode_varint(data, offset)
+        return field_number, wire_type, value, offset
+    if wire_type != _WIRE_LENGTH_DELIMITED:
+        raise ValueError(f"Unsupported wire type {wire_type} in {what}")
+    length, offset = _decode_varint(data, offset)
+    if offset + length > len(data):
+        raise ValueError(f"Unexpected end of data in {what}")
+    return field_number, wire_type, data[offset : offset + length], offset + length
+
+
 def _decode_pb_link(data: bytes) -> PBLink:
-    """Decode a PBLink from protobuf bytes."""
+    """Decode a PBLink from protobuf bytes.
+
+    Fields must appear at most once, in the order Hash (1), Name (2),
+    Tsize (3), and Hash is required: anything else is a bad block.
+    """
     link = PBLink()
     offset = 0
+    last_field = 0
 
     while offset < len(data):
-        tag_value, offset = _decode_varint(data, offset)
-        field_number = tag_value >> 3
-        wire_type = tag_value & 0x07
+        field_number, wire_type, value, offset = _read_field(data, offset, "PBLink")
+        if field_number not in (1, 2, 3):
+            raise ValueError(f"Invalid PBLink field number {field_number}, expected 1, 2 or 3")
+        if field_number <= last_field:
+            raise ValueError("PBLink fields are duplicated or out of order")
+        if wire_type != (_WIRE_VARINT if field_number == 3 else _WIRE_LENGTH_DELIMITED):
+            raise ValueError(f"Wrong wire type {wire_type} for PBLink field {field_number}")
+        last_field = field_number
 
-        if wire_type == _WIRE_LENGTH_DELIMITED:
-            length, offset = _decode_varint(data, offset)
-            field_data = data[offset : offset + length]
-            offset += length
-
-            if field_number == 1:
-                # Hash → CID bytes
-                link.hash = decode_cid_bytes(field_data)
-            elif field_number == 2:
-                # Name
-                link.name = field_data.decode("utf-8")
-            else:
-                pass  # skip unknown fields
-
-        elif wire_type == _WIRE_VARINT:
-            value, offset = _decode_varint(data, offset)
-            if field_number == 3:
-                link.tsize = value
+        if isinstance(value, int):
+            link.tsize = value
+        elif field_number == 1:
+            link.hash = decode_cid_bytes(value)
         else:
-            raise ValueError(f"Unsupported wire type {wire_type} in PBLink")
+            link.name = value.decode("utf-8")
 
+    if link.hash is None:
+        raise ValueError("Invalid Hash field found in link, expected CID")
     return link
 
 
@@ -232,31 +245,31 @@ def _encode_pb_node(node: PBNode) -> bytes:
 
 
 def _decode_pb_node(data: bytes) -> PBNode:
-    """Decode a PBNode from protobuf bytes."""
+    """Decode a PBNode from protobuf bytes.
+
+    Data may come before or after the Links, but Links on both sides of
+    Data, a second Data, or any other field is a bad block.
+    """
     node = PBNode()
     offset = 0
+    links_before_data = False
 
     while offset < len(data):
-        tag_value, offset = _decode_varint(data, offset)
-        field_number = tag_value >> 3
-        wire_type = tag_value & 0x07
+        field_number, wire_type, value, offset = _read_field(data, offset, "PBNode")
+        if isinstance(value, int):
+            raise ValueError(f"Wrong wire type {wire_type} in PBNode, expected {_WIRE_LENGTH_DELIMITED}")
 
-        if wire_type == _WIRE_LENGTH_DELIMITED:
-            length, offset = _decode_varint(data, offset)
-            field_data = data[offset : offset + length]
-            offset += length
-
-            if field_number == 1:
-                node.data = field_data
-            elif field_number == 2:
-                node.links.append(_decode_pb_link(field_data))
-            else:
-                pass
-
-        elif wire_type == _WIRE_VARINT:
-            _, offset = _decode_varint(data, offset)
+        if field_number == 1:
+            if node.data is not None:
+                raise ValueError("Duplicate Data section in PBNode")
+            node.data = value
+            links_before_data = bool(node.links)
+        elif field_number == 2:
+            if links_before_data:
+                raise ValueError("Duplicate Links section in PBNode")
+            node.links.append(_decode_pb_link(value))
         else:
-            raise ValueError(f"Unsupported wire type {wire_type} in PBNode")
+            raise ValueError(f"Invalid PBNode field number {field_number}, expected 1 or 2")
 
     return node
 
@@ -268,7 +281,7 @@ def _prepare_node(value: Any) -> PBNode:
 
         {
             "Data": b"...",           # optional
-            "Links": [                # optional
+            "Links": [                # required, may be empty
                 {
                     "Hash": <CID>,
                     "Name": "...",    # optional
@@ -283,32 +296,37 @@ def _prepare_node(value: Any) -> PBNode:
 
     if not isinstance(value, dict):
         raise TypeError(f"DAG-PB encode expects a PBNode or dict, got {type(value).__name__}")
+    _reject_extra_keys(value, ("Data", "Links"), "PBNode")
 
-    data = value.get("Data")
-    if data is not None and not isinstance(data, (bytes, bytearray)):
+    # A key that is present must hold a value: None is not "absent" here.
+    data = value["Data"] if "Data" in value else None
+    if "Data" in value and not isinstance(data, (bytes, bytearray)):
         raise TypeError(f"PBNode.Data must be bytes, got {type(data).__name__}")
 
-    raw_links = value.get("Links", [])
-    links: list[PBLink] = []
+    raw_links = value.get("Links")
+    if not isinstance(raw_links, list):
+        raise TypeError(f"PBNode.Links must be a list, got {type(raw_links).__name__}")
 
+    links: list[PBLink] = []
     for raw_link in raw_links:
         if isinstance(raw_link, PBLink):
             links.append(raw_link)
         elif isinstance(raw_link, dict):
-            link_hash = raw_link.get("Hash")
-            if link_hash is not None and not is_cid(link_hash):
-                raise TypeError(f"PBLink.Hash must be a CID, got {type(link_hash).__name__}")
-            links.append(
-                PBLink(
-                    hash=link_hash,
-                    name=raw_link.get("Name"),
-                    tsize=raw_link.get("Tsize"),
-                )
-            )
+            _reject_extra_keys(raw_link, ("Hash", "Name", "Tsize"), "PBLink")
+            for key, kind in (("Name", "a string"), ("Tsize", "an integer")):
+                if key in raw_link and raw_link[key] is None:
+                    raise TypeError(f"PBLink.{key} must be {kind}, got NoneType")
+            links.append(PBLink(hash=raw_link.get("Hash"), name=raw_link.get("Name"), tsize=raw_link.get("Tsize")))
         else:
             raise TypeError(f"Link must be a PBLink or dict, got {type(raw_link).__name__}")
 
     return PBNode(data=data if data is None else bytes(data), links=links)
+
+
+def _reject_extra_keys(mapping: dict[Any, Any], allowed: tuple[str, ...], what: str) -> None:
+    extra = [key for key in mapping if key not in allowed]
+    if extra:
+        raise ValueError(f"Invalid DAG-PB form: extraneous {what} properties {extra!r}")
 
 
 def _validate_node(node: PBNode) -> None:
@@ -317,12 +335,16 @@ def _validate_node(node: PBNode) -> None:
         raise TypeError(f"PBNode.Data must be bytes, got {type(node.data).__name__}")
 
     for link in node.links:
-        if link.hash is not None and not is_cid(link.hash):
+        if not is_cid(link.hash):
             raise TypeError(f"PBLink.Hash must be a CID, got {type(link.hash).__name__}")
         if link.name is not None and not isinstance(link.name, str):
             raise TypeError(f"PBLink.Name must be str, got {type(link.name).__name__}")
-        if link.tsize is not None and not isinstance(link.tsize, int):
-            raise TypeError(f"PBLink.Tsize must be int, got {type(link.tsize).__name__}")
+        if link.tsize is not None:
+            # bool is an int subclass, but True is not a size.
+            if isinstance(link.tsize, bool) or not isinstance(link.tsize, int):
+                raise TypeError(f"PBLink.Tsize must be int, got {type(link.tsize).__name__}")
+            if link.tsize < 0:
+                raise ValueError("PBLink.Tsize cannot be negative")
 
 
 def _node_to_dict(node: PBNode) -> dict[str, Any]:
