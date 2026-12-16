@@ -1,0 +1,1 @@
+DAG-PB now rejects bad blocks on decode (a link without ``Hash``, duplicated or out-of-order fields, unknown fields, truncated data) and values outside the logical form on encode (missing ``Links``, unknown keys, wrong types, ``None`` for a present key).
