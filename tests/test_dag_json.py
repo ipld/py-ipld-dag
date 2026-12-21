@@ -336,3 +336,13 @@ class DagJsonCidStringTestCase:
             b'{"/":"bafkqabiaaebagba"}]'
         )
         assert encode(decode(data)) == data
+
+
+def test_decode_rejects_invalid_base64_characters():
+    from dag.codecs.dag_json import DagJsonCodec
+
+    codec = DagJsonCodec()
+    with pytest.raises(ValueError):
+        codec.decode(b'{"/":{"bytes":"SGVs!@#bG8"}}')
+    with pytest.raises(ValueError):
+        codec.decode(b'{"/":{"bytes":"SGVs bG8"}}')

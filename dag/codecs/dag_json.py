@@ -217,7 +217,7 @@ def _base64_decode_no_pad(s: str) -> bytes:
     padding = 4 - (len(s) % 4)
     if padding != 4:
         s += "=" * padding
-    return base64.b64decode(s)
+    return base64.b64decode(s, validate=True)
 
 
 def _restore_from_json(node: Any) -> Any:
