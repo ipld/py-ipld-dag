@@ -3,6 +3,17 @@ Release notes
 
 .. towncrier release notes start
 
+py-ipld-dag v0.4.0 (2026-12-23)
+-------------------------------
+
+Bugfixes
+~~~~~~~~
+
+- Made DAG-CBOR decoding strict by default: non-canonical input, tags other than 42, indefinite lengths and trailing bytes are now rejected. ``DagCborCodec(strict=False)`` keeps the relaxations the spec allows. The encoder now rejects values outside the IPLD Data Model, integers beyond 64 bits and ``-0.0``. (`#62 <https://github.com/ipld/py-ipld-dag/issues/62>`__)
+- DAG-PB now rejects bad blocks on decode (a link without ``Hash``, duplicated or out-of-order fields, unknown fields, truncated data) and values outside the logical form on encode (missing ``Links``, unknown keys, wrong types, ``None`` for a present key). (`#65 <https://github.com/ipld/py-ipld-dag/issues/65>`__)
+- DAG-JSON floats are now written by the ES6 number-to-string rule, as in js-dag-json and go-ipld-prime; bytes and CIDs change for floats below 1e-4 or from 1e16. Decoding now rejects repeated map keys, ``NaN``, ``Infinity`` and out-of-range numbers. (`#66 <https://github.com/ipld/py-ipld-dag/issues/66>`__)
+
+
 py-ipld-dag v0.3.0 (2026-11-22)
 -------------------------------
 

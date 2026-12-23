@@ -1,1 +1,0 @@
-DAG-JSON floats are now written by the ES6 number-to-string rule, as in js-dag-json and go-ipld-prime; bytes and CIDs change for floats below 1e-4 or from 1e16. Decoding now rejects repeated map keys, ``NaN``, ``Infinity`` and out-of-range numbers.
